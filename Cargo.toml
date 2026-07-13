@@ -1,0 +1,14 @@
+[package]
+name = "auto-wifi"
+version = "0.1.0"
+edition = "2021"
+description = "自动检测并维护 Windows 热点（Wi-Fi 热点保活工具）"
+
+[dependencies]
+log = "0.4"
+chrono = "0.4"
+windows = { version = "0.58", features = [
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
+    "Foundation",
+]} 
