@@ -68,7 +68,7 @@ unsafe fn get_instance_id(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Option<Strin
 pub fn find_and_log_adapters() -> Vec<AdapterInfo> {
     let adapters = find_all();
     if adapters.is_empty() {
-        log::info!("未找到 Wi-Fi Direct 虚拟网卡");
+        log::warn!("未找到 Wi-Fi Direct 虚拟网卡");
     } else {
         log::info!("找到 {} 个 Wi-Fi Direct 虚拟网卡:", adapters.len());
         for a in &adapters {
