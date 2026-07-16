@@ -1,5 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::thread;
+use std::time::Duration;
 
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::System::Services::{
@@ -26,27 +28,30 @@ const SERVICE_CONTROL_INTERROGATE: u32 = 4;
 const SERVICE_CONTROL_SHUTDOWN: u32 = 5;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
-static mut SERVICE_STATUS_HANDLE: Option<windows::Win32::System::Services::SERVICE_STATUS_HANDLE> =
-    None;
-static mut INTERVAL_SECS: u64 = 20;
-static mut ZERO_CLIENT_THRESHOLD: u32 = 5;
+static SERVICE_STATUS_HANDLE: Mutex<Option<usize>> = Mutex::new(None);
+static INTERVAL_SECS: AtomicU64 = AtomicU64::new(20);
+static ZERO_CLIENT_THRESHOLD: AtomicU32 = AtomicU32::new(5);
 
 fn report_status(state: u32, controls: u32, checkpoint: u32, wait_hint: u32) {
-    unsafe {
-        let Some(handle) = SERVICE_STATUS_HANDLE else {
-            return;
-        };
-        let status = SERVICE_STATUS {
-            dwServiceType: ENUM_SERVICE_TYPE(0x10),
-            dwCurrentState: SERVICE_STATUS_CURRENT_STATE(state),
-            dwControlsAccepted: controls,
-            dwWin32ExitCode: 0,
-            dwServiceSpecificExitCode: 0,
-            dwCheckPoint: checkpoint,
-            dwWaitHint: wait_hint,
-        };
-        let _ = SetServiceStatus(handle, &status);
-    }
+    let handle = match SERVICE_STATUS_HANDLE.lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    let Some(handle_val) = *handle else {
+        return;
+    };
+    let handle =
+        windows::Win32::System::Services::SERVICE_STATUS_HANDLE(handle_val as *mut core::ffi::c_void);
+    let status = SERVICE_STATUS {
+        dwServiceType: ENUM_SERVICE_TYPE(0x10),
+        dwCurrentState: SERVICE_STATUS_CURRENT_STATE(state),
+        dwControlsAccepted: controls,
+        dwWin32ExitCode: 0,
+        dwServiceSpecificExitCode: 0,
+        dwCheckPoint: checkpoint,
+        dwWaitHint: wait_hint,
+    };
+    let _ = unsafe { SetServiceStatus(handle, &status) };
 }
 
 unsafe extern "system" fn handler(
@@ -79,9 +84,11 @@ fn install_handler() {
         RegisterServiceCtrlHandlerExW(PCWSTR::from_raw(wide.as_ptr()), Some(handler), None)
     };
     match result {
-        Ok(handle) => unsafe {
-            SERVICE_STATUS_HANDLE = Some(handle);
-        },
+        Ok(handle) => {
+            if let Ok(mut guard) = SERVICE_STATUS_HANDLE.lock() {
+                *guard = Some(handle.0 as usize);
+            }
+        }
         Err(e) => log::error!("RegisterServiceCtrlHandlerExW 失败: {:?}", e),
     }
 }
@@ -117,7 +124,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 
 fn run_daemon_work() {
     let count = crate::PersistentState::load_or_default().reset_count;
-    let (interval_secs, threshold) = unsafe { (INTERVAL_SECS, ZERO_CLIENT_THRESHOLD) };
+    let interval_secs = INTERVAL_SECS.load(Ordering::SeqCst);
+    let threshold = ZERO_CLIENT_THRESHOLD.load(Ordering::SeqCst);
     log::warn!(
         "auto-wifi 服务运行中 (总计已重置 {} 次, 间隔={}s, 阈值={})",
         count,
@@ -139,22 +147,18 @@ fn run_daemon_work() {
 
         crate::do_check(&mut state, &mut zero_client_count, threshold);
 
-        for _ in 0..interval_secs {
-            if STOP_REQUESTED.load(Ordering::SeqCst) {
-                return;
-            }
-            thread::sleep(std::time::Duration::from_secs(1));
+        if STOP_REQUESTED.load(Ordering::SeqCst) {
+            return;
         }
+        thread::sleep(Duration::from_secs(interval_secs));
     }
 }
 
 pub fn run_service(cfg: &Config) -> windows::core::Result<()> {
     let _ = crate::init_logger();
 
-    unsafe {
-        INTERVAL_SECS = cfg.check_interval_secs;
-        ZERO_CLIENT_THRESHOLD = cfg.zero_client_threshold;
-    }
+    INTERVAL_SECS.store(cfg.check_interval_secs, Ordering::SeqCst);
+    ZERO_CLIENT_THRESHOLD.store(cfg.zero_client_threshold, Ordering::SeqCst);
 
     let wide = HSTRING::from(SERVICE_NAME);
     let entry = SERVICE_TABLE_ENTRYW {
