@@ -198,7 +198,7 @@ impl Log for RollingFileLogger {
             match record.level() {
                 log::Level::Error => el.error(&text),
                 log::Level::Warn => el.warn(&text),
-                _ => el.info(&text),
+                _ => {}
             }
         }
     }
@@ -243,7 +243,7 @@ fn try_get_manager() -> Option<NetworkOperatorTetheringManager> {
 }
 
 fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut PersistentState) {
-    log::warn!("==== 开始重置移动热点 ====");
+    eventlog::report_critical("==== 开始重置移动热点 ====");
 
     if let Ok(cfg) = manager.GetCurrentAccessPointConfiguration() {
         if let Ok(ssid) = cfg.Ssid() {
@@ -267,12 +267,25 @@ fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut Persiste
     sleep(Duration::from_secs(1));
 
     device::uninstall_adapters(&adapters);
+    sleep(Duration::from_secs(1));
+
+    device::rescan_hardware();
     sleep(Duration::from_secs(2));
 
     log::info!("正在启动热点...");
     if let Ok(result) = manager.StartTetheringAsync() {
         if let Ok(status) = result.get() {
-            log::info!("热点已重新开启 (status={:?})", status);
+            log::info!("StartTetheringAsync 返回: {:?}", status);
+        }
+    }
+
+    sleep(Duration::from_secs(2));
+
+    if let Ok(actual_state) = manager.TetheringOperationalState() {
+        if actual_state != TetheringOperationalState::On {
+            log::warn!("热点启动后状态异常: {:?}", actual_state);
+        } else {
+            log::info!("热点已确认开启");
         }
     }
 
@@ -280,7 +293,10 @@ fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut Persiste
     state.last_reset = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     state.save();
 
-    log::warn!("==== 重置完成 (总计已重置 {} 次) ====", state.reset_count);
+    eventlog::report_critical(&format!(
+        "==== 重置完成 (总计已重置 {} 次) ====",
+        state.reset_count
+    ));
 }
 
 pub fn do_check(state: &mut PersistentState, zero_client_count: &mut u32, threshold: u32) {
@@ -290,38 +306,40 @@ pub fn do_check(state: &mut PersistentState, zero_client_count: &mut u32, thresh
             Ok(TetheringOperationalState::On) => {
                 let count = mgr.ClientCount().unwrap_or(0);
                 let max = mgr.MaxClientCount().unwrap_or(0);
-                log::info!("热点已开启 | 客户端数: {}/{}", count, max);
 
                 if count == 0 {
+                    log::warn!("热点已开启但客户端数为0，状态可能不可靠",);
                     *zero_client_count += 1;
-                    log::warn!("检测到客户端为0 (第{}/{}次)", *zero_client_count, threshold);
-
                     if *zero_client_count >= threshold {
                         log::warn!("连续 {} 次客户端为0，触发重置", threshold);
                         reset_hotspot(mgr, state);
                         *zero_client_count = 0;
                     }
                 } else {
-                    if *zero_client_count > 0 {
-                        log::info!("有客户端接入，重置计数器清零");
-                        *zero_client_count = 0;
+                    log::info!("热点已开启 | 客户端数: {}/{}", count, max);
+                    *zero_client_count = 0;
+                }
+            }
+            Ok(TetheringOperationalState::InTransition) => {
+                log::warn!("热点正在切换状态中，等待下一轮检查");
+            }
+            Ok(TetheringOperationalState::Off) | Ok(TetheringOperationalState::Unknown) => {
+                log::info!("热点未开启，正在开启...");
+                if let Ok(result) = mgr.StartTetheringAsync() {
+                    if let Ok(status) = result.get() {
+                        log::info!("StartTetheringAsync 返回: {:?}", status);
                     }
                 }
             }
-            Ok(_) => {
-                log::info!("热点未开启，正在开启...");
-                if let Ok(result) = mgr.StartTetheringAsync() {
-                    if let Ok(_) = result.get() {
-                        log::info!("热点已开启");
-                    }
-                }
+            Ok(state) => {
+                log::warn!("未知热点状态: {:?}", state);
             }
             Err(e) => {
                 log::error!("获取热点状态失败: {:?}", e);
             }
         }
     } else {
-        log::warn!("无法获取 InternetConnectionProfile");
+        log::error!("无法获取 InternetConnectionProfile");
     }
 }
 
@@ -341,7 +359,7 @@ fn run_once_check(_cfg: &Config) -> windows::core::Result<()> {
     if let Some(ref mgr) = try_get_manager() {
         if let Ok(TetheringOperationalState::On) = mgr.TetheringOperationalState() {
             if mgr.ClientCount().unwrap_or(0) == 0 {
-                log::warn!("单次检测: 客户端为0，立即触发重置");
+                eventlog::report_critical("单次检测: 客户端为0，立即触发重置");
                 reset_hotspot(mgr, &mut state);
             }
         }

@@ -193,3 +193,15 @@ pub fn uninstall_adapters(adapters: &[AdapterInfo]) {
         }
     }
 }
+
+pub fn rescan_hardware() {
+    log::info!("正在扫描硬件改动...");
+    unsafe {
+        let result = CM_Reenumerate_DevNode(0, CM_REENUMERATE_NORMAL);
+        if result == CR_SUCCESS {
+            log::info!("硬件扫描完成");
+        } else {
+            log::warn!("CM_Reenumerate_DevNode 失败 (code={})", result.0);
+        }
+    }
+}
