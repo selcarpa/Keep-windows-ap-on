@@ -1,6 +1,5 @@
 mod device;
 mod elevate;
-mod eventlog;
 mod service;
 
 use std::env;
@@ -16,6 +15,38 @@ use log::{LevelFilter, Log, Metadata, Record, SetLoggerError};
 use windows::Networking::Connectivity::NetworkInformation;
 use windows::Networking::NetworkOperators::NetworkOperatorTetheringManager;
 use windows::Networking::NetworkOperators::TetheringOperationalState;
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL};
+
+fn program_dir() -> PathBuf {
+    let program_data = env::var("PROGRAMDATA").unwrap_or_else(|_| String::from("C:\\ProgramData"));
+    PathBuf::from(program_data).join("auto-wifi")
+}
+
+fn log_file() -> PathBuf {
+    program_dir().join("auto-wifi.log")
+}
+
+fn state_file() -> PathBuf {
+    program_dir().join("auto-wifi.state")
+}
+
+fn report_critical(msg: &str) {
+    let msg_ts = format!(
+        "{} [{}] {}",
+        Local::now().format("%Y-%m-%d %H:%M:%S"),
+        "Error",
+        msg
+    );
+    let _ = create_dir_all(&program_dir());
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_file())
+    {
+        let _ = writeln!(file, "{}", msg_ts);
+    }
+    println!("{}", msg_ts);
+}
 
 const DEFAULT_CHECK_INTERVAL_SECS: u64 = 20;
 const DEFAULT_ZERO_CLIENT_THRESHOLD: u32 = 5;
@@ -102,19 +133,6 @@ fn print_usage() {
     );
 }
 
-fn program_dir() -> PathBuf {
-    let program_data = env::var("PROGRAMDATA").unwrap_or_else(|_| String::from("C:\\ProgramData"));
-    PathBuf::from(&program_data).join("auto-wifi")
-}
-
-fn log_file() -> PathBuf {
-    program_dir().join("auto-wifi.log")
-}
-
-fn state_file() -> PathBuf {
-    program_dir().join("auto-wifi.state")
-}
-
 pub struct PersistentState {
     pub reset_count: u32,
     pub last_reset: String,
@@ -153,17 +171,11 @@ impl PersistentState {
     }
 }
 
-struct RollingFileLogger {
-    event_log: Option<eventlog::EventLog>,
-}
+struct RollingFileLogger;
 
 impl RollingFileLogger {
     fn new() -> Self {
-        let event_log = unsafe { eventlog::EventLog::open() };
-        if event_log.is_none() {
-            eprintln!("无法打开 Windows 事件日志源 (需以管理员首次运行注册)");
-        }
-        Self { event_log }
+        Self
     }
 }
 
@@ -192,15 +204,6 @@ impl Log for RollingFileLogger {
         }
         println!("{}", msg);
         trim_log();
-
-        if let Some(el) = &self.event_log {
-            let text = record.args().to_string();
-            match record.level() {
-                log::Level::Error => el.error(&text),
-                log::Level::Warn => el.warn(&text),
-                _ => {}
-            }
-        }
     }
 
     fn flush(&self) {}
@@ -243,7 +246,7 @@ fn try_get_manager() -> Option<NetworkOperatorTetheringManager> {
 }
 
 fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut PersistentState) -> bool {
-    eventlog::report_critical("==== 开始重置移动热点 ====");
+    report_critical("==== 开始重置移动热点 ====");
 
     if let Ok(cfg) = manager.GetCurrentAccessPointConfiguration() {
         if let Ok(ssid) = cfg.Ssid() {
@@ -287,12 +290,12 @@ fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut Persiste
             true
         } else {
             log::error!("热点启动后状态异常: {:?}", actual_state);
-            eventlog::report_critical(&format!("热点启动失败，当前状态: {:?}", actual_state));
+            report_critical(&format!("热点启动失败，当前状态: {:?}", actual_state));
             false
         }
     } else {
         log::error!("无法获取热点状态");
-        eventlog::report_critical("热点启动失败，无法获取状态");
+        report_critical("热点启动失败，无法获取状态");
         false
     };
 
@@ -300,7 +303,7 @@ fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut Persiste
     state.last_reset = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
     state.save();
 
-    eventlog::report_critical(&format!(
+    report_critical(&format!(
         "==== 重置完成 (总计已重置 {} 次, 结果:{}) ====",
         state.reset_count,
         if success { "成功" } else { "失败" }
@@ -387,9 +390,7 @@ fn run_once_check(_cfg: &Config) -> windows::core::Result<()> {
     let _ = init_logger();
     if let Err(_) = elevate::ensure_elevated() {
         log::error!("权限不足，需要以管理员身份运行");
-        return Err(windows::core::Error::from(windows::core::HRESULT(
-            0x80070005u32 as i32,
-        )));
+        return Err(E_ACCESSDENIED.into());
     }
     log::info!("单次检查模式");
 
@@ -402,7 +403,7 @@ fn run_once_check(_cfg: &Config) -> windows::core::Result<()> {
                 let count = mgr.ClientCount().unwrap_or(0);
                 let max = mgr.MaxClientCount().unwrap_or(0);
                 if count == 0 {
-                    eventlog::report_critical("单次检测: 客户端为0，立即触发重置");
+                    report_critical("单次检测: 客户端为0，立即触发重置");
                     reset_hotspot(mgr, &mut state);
                 } else {
                     log::info!("热点已开启 | 客户端数: {}/{}", count, max);
@@ -432,9 +433,7 @@ fn run_once_reset() -> windows::core::Result<()> {
     let _ = init_logger();
     if let Err(_) = elevate::ensure_elevated() {
         log::error!("权限不足，需要以管理员身份运行");
-        return Err(windows::core::Error::from(windows::core::HRESULT(
-            0x80070005u32 as i32,
-        )));
+        return Err(E_ACCESSDENIED.into());
     }
     log::info!("手动重置模式");
 
@@ -444,9 +443,7 @@ fn run_once_reset() -> windows::core::Result<()> {
         reset_hotspot(mgr, &mut state);
     } else {
         log::error!("无法获取热点管理器");
-        return Err(windows::core::Error::from(windows::core::HRESULT(
-            0x80004005u32 as i32,
-        )));
+        return Err(E_FAIL.into());
     }
     Ok(())
 }

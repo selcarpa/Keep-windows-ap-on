@@ -66,8 +66,7 @@ unsafe fn get_instance_id(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Option<Strin
 }
 
 fn is_wifi_direct_virtual(desc: &str) -> bool {
-    let lower = desc.to_lowercase();
-    lower.contains("wi-fi direct") && lower.contains("virtual")
+    desc.to_lowercase().contains("wi-fi direct") && desc.to_lowercase().contains("virtual")
 }
 
 pub fn find_and_log_adapters() -> Vec<AdapterInfo> {

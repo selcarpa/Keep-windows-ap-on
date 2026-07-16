@@ -35,7 +35,10 @@ static ZERO_CLIENT_THRESHOLD: AtomicU32 = AtomicU32::new(5);
 fn report_status(state: u32, controls: u32, checkpoint: u32, wait_hint: u32) {
     let handle = match SERVICE_STATUS_HANDLE.lock() {
         Ok(guard) => guard,
-        Err(_) => return,
+        Err(poisoned) => {
+            log::error!("SERVICE_STATUS_HANDLE 锁中毒: {:?}", poisoned);
+            return;
+        }
     };
     let Some(handle_val) = *handle else {
         return;
@@ -123,7 +126,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 }
 
 fn run_daemon_work() {
-    let count = crate::PersistentState::load_or_default().reset_count;
+    let mut state = crate::PersistentState::load_or_default();
+    let count = state.reset_count;
     let interval_secs = INTERVAL_SECS.load(Ordering::SeqCst);
     let threshold = ZERO_CLIENT_THRESHOLD.load(Ordering::SeqCst);
     log::warn!(
@@ -132,8 +136,6 @@ fn run_daemon_work() {
         interval_secs,
         threshold
     );
-
-    let mut state = crate::PersistentState::load_or_default();
     let mut zero_client_count: u32 = 0;
     let mut iteration: u64 = 0;
 
