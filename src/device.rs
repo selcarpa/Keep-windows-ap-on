@@ -197,15 +197,24 @@ pub fn uninstall_adapters(adapters: &[AdapterInfo]) {
 pub fn rescan_hardware() {
     log::info!("正在扫描硬件改动...");
 
-    let output = Command::new("pnputil")
-        .args(["/scan-devices"])
+    let output = Command::new("cmd")
+        .args(["/c", "chcp 65001 > nul & pnputil /scan-devices"])
         .output();
 
     match output {
         Ok(out) => {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
-            log::info!("pnputil 结果: stdout={}, stderr={}", stdout.trim(), stderr.trim());
+            if stdout.trim().is_empty() && stderr.trim().is_empty() {
+                log::info!("pnputil 执行完成");
+            } else {
+                if !stdout.trim().is_empty() {
+                    log::info!("pnputil stdout: {}", stdout.trim());
+                }
+                if !stderr.trim().is_empty() {
+                    log::info!("pnputil stderr: {}", stderr.trim());
+                }
+            }
             if out.status.success() {
                 log::info!("硬件扫描成功");
             } else {
