@@ -48,17 +48,9 @@ fn report_critical(msg: &str) {
     println!("{}", msg_ts);
 }
 
-const DEFAULT_CHECK_INTERVAL_SECS: u64 = 20;
-const DEFAULT_ZERO_CLIENT_THRESHOLD: u32 = 5;
+const CHECK_INTERVAL_SECS: u64 = 20;
+const ZERO_CLIENT_THRESHOLD: u32 = 5;
 
-#[derive(Clone)]
-struct Config {
-    check_interval_secs: u64,
-    zero_client_threshold: u32,
-    mode: Mode,
-}
-
-#[derive(Clone, PartialEq)]
 enum Mode {
     Service,
     Daemon,
@@ -66,49 +58,23 @@ enum Mode {
     Reset,
 }
 
-impl Config {
-    fn from_args() -> Result<Self, String> {
-        let mut cfg = Self {
-            check_interval_secs: DEFAULT_CHECK_INTERVAL_SECS,
-            zero_client_threshold: DEFAULT_ZERO_CLIENT_THRESHOLD,
-            mode: Mode::Daemon,
-        };
-
+impl Mode {
+    fn from_args() -> Self {
         let args: Vec<String> = env::args().skip(1).collect();
         if args.iter().any(|a| a == "--help" || a == "-h") {
             print_usage();
             std::process::exit(0);
         }
-
-        let mut i = 0;
-        while i < args.len() {
-            match args[i].as_str() {
-                "--svc" | "--service" => {
-                    cfg.mode = Mode::Service;
-                }
-                "--reset" => {
-                    cfg.mode = Mode::Reset;
-                }
-                "--check" | "--once" => {
-                    cfg.mode = Mode::Check;
-                }
-                "--interval" => {
-                    i += 1;
-                    let v = args.get(i).ok_or("--interval 缺少值")?;
-                    cfg.check_interval_secs = v.parse().map_err(|_| "interval 应为整数")?;
-                }
-                "--threshold" => {
-                    i += 1;
-                    let v = args.get(i).ok_or("--threshold 缺少值")?;
-                    cfg.zero_client_threshold = v.parse().map_err(|_| "threshold 应为整数")?;
-                }
-                other => {
-                    return Err(format!("未知参数: {}", other));
-                }
-            }
-            i += 1;
+        if args.iter().any(|a| a == "--svc" || a == "--service") {
+            return Mode::Service;
         }
-        Ok(cfg)
+        if args.iter().any(|a| a == "--reset") {
+            return Mode::Reset;
+        }
+        if args.iter().any(|a| a == "--check" || a == "--once") {
+            return Mode::Check;
+        }
+        Mode::Daemon
     }
 }
 
@@ -117,13 +83,15 @@ fn print_usage() {
         "auto-wifi - Windows 热点自动保活\n\
          \n\
          用法:\n  \
-           auto-wifi --svc                  作为 Windows 服务运行 (ServiceMain)\n  \
-           auto-wifi                        前台守护模式 (循环检测)\n  \
-           auto-wifi --check               单次检测后退出\n  \
-           auto-wifi --reset               手动触发热点重置后退出\n  \
-           auto-wifi --interval <秒>       自定义检测间隔 (默认 20)\n  \
-           auto-wifi --threshold <次数>     零客户端触发阈值 (默认 5)\n  \
-           auto-wifi --help                显示此帮助\n\
+           auto-wifi --svc     作为 Windows 服务运行 (ServiceMain)\n  \
+           auto-wifi           前台守护模式 (循环检测)\n  \
+           auto-wifi --check   单次检测后退出\n  \
+           auto-wifi --reset   手动触发热点重置后退出\n  \
+           auto-wifi --help    显示此帮助\n\
+         \n\
+         参数 (固定值):\n  \
+           检测间隔: 20 秒\n  \
+           零客户端阈值: 5 次\n\
          \n\
          文件:\n  \
            日志: %PROGRAMDATA%\\auto-wifi\\auto-wifi.log\n  \
@@ -245,7 +213,10 @@ fn try_get_manager() -> Option<NetworkOperatorTetheringManager> {
     NetworkOperatorTetheringManager::CreateFromConnectionProfile(&profile).ok()
 }
 
-fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut PersistentState) -> bool {
+fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut PersistentState) {
+    const STEP_DELAY_SECS: u64 = 2;
+    let mut attempt: u32 = 0;
+
     report_critical("==== 开始重置移动热点 ====");
 
     if let Ok(cfg) = manager.GetCurrentAccessPointConfiguration() {
@@ -259,57 +230,58 @@ fn reset_hotspot(manager: &NetworkOperatorTetheringManager, state: &mut Persiste
         }
     }
 
-    let adapters = device::find_and_log_adapters();
+    loop {
+        attempt += 1;
+        log::info!("===== 重置尝试 #{} =====", attempt);
 
-    log::info!("正在停止热点...");
-    if let Ok(result) = manager.StopTetheringAsync() {
-        if let Ok(status) = result.get() {
-            log::info!("已停止热点 (status={:?})", status);
+        let adapters = device::find_and_log_adapters();
+
+        log::info!("[步骤1/4] 正在停止热点...");
+        if let Ok(result) = manager.StopTetheringAsync() {
+            if let Ok(status) = result.get() {
+                log::info!("  已停止热点 (status={:?})", status);
+            }
         }
-    }
-    sleep(Duration::from_secs(1));
+        sleep(Duration::from_secs(STEP_DELAY_SECS));
 
-    device::uninstall_adapters(&adapters);
-    sleep(Duration::from_secs(1));
+        log::info!("[步骤2/4] 正在卸载 {} 个虚拟网卡...", adapters.len());
+        device::uninstall_adapters(&adapters);
+        sleep(Duration::from_secs(STEP_DELAY_SECS));
 
-    device::rescan_hardware();
-    sleep(Duration::from_secs(2));
+        log::info!("[步骤3/4] 正在扫描硬件改动...");
+        device::rescan_hardware();
+        sleep(Duration::from_secs(STEP_DELAY_SECS));
 
-    log::info!("正在启动热点...");
-    if let Ok(result) = manager.StartTetheringAsync() {
-        if let Ok(status) = result.get() {
-            log::info!("StartTetheringAsync 返回: {:?}", status);
+        log::info!("[步骤4/4] 正在启动热点...");
+        if let Ok(result) = manager.StartTetheringAsync() {
+            if let Ok(status) = result.get() {
+                log::info!("  StartTetheringAsync 返回: {:?}", status);
+            }
         }
-    }
 
-    sleep(Duration::from_secs(2));
+        sleep(Duration::from_secs(STEP_DELAY_SECS));
 
-    let success = if let Ok(actual_state) = manager.TetheringOperationalState() {
-        if actual_state == TetheringOperationalState::On {
-            log::info!("热点已确认开启");
-            true
+        if let Ok(actual_state) = manager.TetheringOperationalState() {
+            if actual_state == TetheringOperationalState::On {
+                log::info!("热点已确认开启");
+                state.reset_count += 1;
+                state.last_reset = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                state.save();
+                report_critical(&format!(
+                    "==== 重置完成 (总计已重置 {} 次, 结果:成功) ====",
+                    state.reset_count
+                ));
+                return;
+            } else {
+                log::error!("热点启动后状态异常: {:?}", actual_state);
+            }
         } else {
-            log::error!("热点启动后状态异常: {:?}", actual_state);
-            report_critical(&format!("热点启动失败，当前状态: {:?}", actual_state));
-            false
+            log::error!("无法获取热点状态");
         }
-    } else {
-        log::error!("无法获取热点状态");
-        report_critical("热点启动失败，无法获取状态");
-        false
-    };
 
-    state.reset_count += 1;
-    state.last_reset = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-    state.save();
-
-    report_critical(&format!(
-        "==== 重置完成 (总计已重置 {} 次, 结果:{}) ====",
-        state.reset_count,
-        if success { "成功" } else { "失败" }
-    ));
-
-    success
+        log::warn!("重置尝试 #{} 失败，{} 秒后进行下一次尝试...", attempt, STEP_DELAY_SECS);
+        sleep(Duration::from_secs(STEP_DELAY_SECS));
+    }
 }
 
 fn try_start_hotspot_with_retry(manager: &NetworkOperatorTetheringManager, state: &mut PersistentState) -> bool {
@@ -325,6 +297,8 @@ fn try_start_hotspot_with_retry(manager: &NetworkOperatorTetheringManager, state
                 log::info!("StartTetheringAsync 返回: {:?}", status);
             }
         }
+
+        sleep(Duration::from_secs(1));
 
         if let Ok(actual_state) = manager.TetheringOperationalState() {
             if actual_state == TetheringOperationalState::On {
@@ -386,7 +360,7 @@ pub fn do_check(state: &mut PersistentState, zero_client_count: &mut u32, thresh
     }
 }
 
-fn run_once_check(_cfg: &Config) -> windows::core::Result<()> {
+fn run_once_check() -> windows::core::Result<()> {
     let _ = init_logger();
     if let Err(_) = elevate::ensure_elevated() {
         log::error!("权限不足，需要以管理员身份运行");
@@ -448,7 +422,7 @@ fn run_once_reset() -> windows::core::Result<()> {
     Ok(())
 }
 
-fn run_foreground_daemon(cfg: &Config) {
+fn run_foreground_daemon() {
     let _ = init_logger();
     log::warn!(
         "auto-wifi 前台守护启动 (总计已重置 {} 次)",
@@ -466,26 +440,19 @@ fn run_foreground_daemon(cfg: &Config) {
         do_check(
             &mut state,
             &mut zero_client_count,
-            cfg.zero_client_threshold,
+            ZERO_CLIENT_THRESHOLD,
         );
 
-        sleep(Duration::from_secs(cfg.check_interval_secs));
+        sleep(Duration::from_secs(CHECK_INTERVAL_SECS));
     }
 }
 
 fn main() -> ExitCode {
-    let cfg = match Config::from_args() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("参数错误: {}", e);
-            print_usage();
-            return ExitCode::from(2);
-        }
-    };
+    let mode = Mode::from_args();
 
-    match cfg.mode {
+    match mode {
         Mode::Service => {
-            if let Err(e) = service::run_service(&cfg) {
+            if let Err(e) = service::run_service() {
                 eprintln!("服务启动失败: {:?}", e);
                 return ExitCode::FAILURE;
             }
@@ -497,13 +464,13 @@ fn main() -> ExitCode {
             }
         }
         Mode::Check => {
-            if let Err(e) = run_once_check(&cfg) {
+            if let Err(e) = run_once_check() {
                 eprintln!("检查失败: {:?}", e);
                 return ExitCode::FAILURE;
             }
         }
         Mode::Daemon => {
-            run_foreground_daemon(&cfg);
+            run_foreground_daemon();
         }
     }
     ExitCode::SUCCESS

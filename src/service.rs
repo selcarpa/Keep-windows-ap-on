@@ -10,8 +10,6 @@ use windows::Win32::System::Services::{
     SERVICE_TABLE_ENTRYW,
 };
 
-use crate::Config;
-
 const SERVICE_NAME: &str = "AutoWifiFix";
 const SERVICE_DISPLAY_NAME: &str = "Auto-WiFi Hotspot Fixer";
 
@@ -156,11 +154,11 @@ fn run_daemon_work() {
     }
 }
 
-pub fn run_service(cfg: &Config) -> windows::core::Result<()> {
+pub fn run_service() -> windows::core::Result<()> {
     let _ = crate::init_logger();
 
-    INTERVAL_SECS.store(cfg.check_interval_secs, Ordering::SeqCst);
-    ZERO_CLIENT_THRESHOLD.store(cfg.zero_client_threshold, Ordering::SeqCst);
+    INTERVAL_SECS.store(20, Ordering::SeqCst);
+    ZERO_CLIENT_THRESHOLD.store(5, Ordering::SeqCst);
 
     let wide = HSTRING::from(SERVICE_NAME);
     let entry = SERVICE_TABLE_ENTRYW {

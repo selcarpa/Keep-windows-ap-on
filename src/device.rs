@@ -1,4 +1,5 @@
 use log;
+use std::process::Command;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
 
@@ -195,12 +196,24 @@ pub fn uninstall_adapters(adapters: &[AdapterInfo]) {
 
 pub fn rescan_hardware() {
     log::info!("正在扫描硬件改动...");
-    unsafe {
-        let result = CM_Reenumerate_DevNode(0, CM_REENUMERATE_NORMAL);
-        if result == CR_SUCCESS {
-            log::info!("硬件扫描完成");
-        } else {
-            log::warn!("CM_Reenumerate_DevNode 失败 (code={})", result.0);
+
+    let output = Command::new("pnputil")
+        .args(["/scan-devices"])
+        .output();
+
+    match output {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            log::info!("pnputil 结果: stdout={}, stderr={}", stdout.trim(), stderr.trim());
+            if out.status.success() {
+                log::info!("硬件扫描成功");
+            } else {
+                log::warn!("pnputil 返回: {}", out.status);
+            }
+        }
+        Err(e) => {
+            log::warn!("pnputil 执行失败: {}", e);
         }
     }
 }
