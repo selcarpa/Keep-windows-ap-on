@@ -1,5 +1,6 @@
 mod device;
 mod elevate;
+mod hotspot_client;
 mod service;
 
 use std::env;
@@ -329,12 +330,26 @@ pub fn do_check(state: &mut PersistentState, zero_client_count: &mut u32, thresh
                 let max = mgr.MaxClientCount().unwrap_or(0);
 
                 if count == 0 {
-                    log::warn!("热点已开启但客户端数为0，状态可能不可靠",);
-                    *zero_client_count += 1;
-                    if *zero_client_count >= threshold {
-                        log::warn!("连续 {} 次客户端为0，触发重置", threshold);
-                        reset_hotspot(mgr, state);
-                        *zero_client_count = 0;
+                    if let Some(actual) = hotspot_client::get_actual_client_count() {
+                        if actual > 0 {
+                            log::info!("通过备选方案检测到客户端数: {}", actual);
+                            *zero_client_count = 0;
+                        } else {
+                            *zero_client_count += 1;
+                            if *zero_client_count >= threshold {
+                                log::warn!("连续 {} 次客户端为0，触发重置", threshold);
+                                reset_hotspot(mgr, state);
+                                *zero_client_count = 0;
+                            }
+                        }
+                    } else {
+                        log::warn!("热点已开启但客户端数为0，状态可能不可靠",);
+                        *zero_client_count += 1;
+                        if *zero_client_count >= threshold {
+                            log::warn!("连续 {} 次客户端为0，触发重置", threshold);
+                            reset_hotspot(mgr, state);
+                            *zero_client_count = 0;
+                        }
                     }
                 } else {
                     log::info!("热点已开启 | 客户端数: {}/{}", count, max);
@@ -377,8 +392,17 @@ fn run_once_check() -> windows::core::Result<()> {
                 let count = mgr.ClientCount().unwrap_or(0);
                 let max = mgr.MaxClientCount().unwrap_or(0);
                 if count == 0 {
-                    report_critical("单次检测: 客户端为0，立即触发重置");
-                    reset_hotspot(mgr, &mut state);
+                    if let Some(actual) = hotspot_client::get_actual_client_count() {
+                        if actual > 0 {
+                            log::info!("通过备选方案检测到客户端数: {}", actual);
+                        } else {
+                            report_critical("单次检测: 客户端为0，立即触发重置");
+                            reset_hotspot(mgr, &mut state);
+                        }
+                    } else {
+                        report_critical("单次检测: 客户端为0，立即触发重置");
+                        reset_hotspot(mgr, &mut state);
+                    }
                 } else {
                     log::info!("热点已开启 | 客户端数: {}/{}", count, max);
                 }
