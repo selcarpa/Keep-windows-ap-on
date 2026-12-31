@@ -2,3 +2,6 @@
 .idea
 *.pdb
 *.exe
+
+# vendor 下打补丁时留下的上游原版备份
+*.orig
