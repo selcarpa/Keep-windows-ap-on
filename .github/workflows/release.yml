@@ -19,8 +19,8 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: auto-wifi-${{ github.ref_name }}
-          path: target/release/auto-wifi.exe
+          name: keep-windows-ap-on-${{ github.ref_name }}
+          path: target/release/keep-windows-ap-on.exe
 
   release:
     needs: build
@@ -30,13 +30,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: auto-wifi-${{ github.ref_name }}
+          name: keep-windows-ap-on-${{ github.ref_name }}
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          files: auto-wifi.exe
+          files: keep-windows-ap-on.exe
           prerelease: ${{ contains(github.ref_name, '-snapshot') }}
           makeLatest: ${{ !contains(github.ref_name, '-snapshot') }}

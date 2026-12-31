@@ -1,21 +1,40 @@
 [package]
-name = "auto-wifi"
-version = "0.1.0"
+name = "keep-windows-ap-on"
+version = "0.2.0"
 edition = "2021"
-description = "自动检测并维护 Windows 热点（Wi-Fi 热点保活工具）"
+description = "Keep-windows-ap-on —— Windows 移动热点保活工具（中文 / English 界面，基于 GPUI）"
 
 [dependencies]
 log = "0.4"
 chrono = "0.4"
-once_cell = "1.20"
-windows = { version = "0.58", features = [
+gpui = { version = "0.3", default-features = false, features = ["windows-manifest"] }
+gpui_platform = { version = "0.3", default-features = false }
+windows = { version = "0.62", features = [
     "Networking_Connectivity",
     "Networking_NetworkOperators",
     "Foundation",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_System_Threading",
     "Win32_Security",
-    "Win32_System_Services",
     "Win32_NetworkManagement_WiFi",
-]} 
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]}
+
+[profile.release]
+opt-level = 2
+
+# 可执行文件名为 keep-windows-ap-on.exe
+[[bin]]
+name = "keep-windows-ap-on"
+path = "src/main.rs"
+
+# gpui 0.3.0 使用了尚未稳定的 std::mem::DropGuard（Rust 1.96 仍不可用），
+# 这里使用仓库内 vendor 的副本，其中 GpuiBorrow 用等价的自实现 guard 替代。
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }

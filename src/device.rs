@@ -39,7 +39,7 @@ unsafe fn get_device_desc(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Option<Strin
         data,
         SPDRP_DEVICEDESC,
         Some(&mut data_type as *mut u32),
-        Some(&mut buf),
+        Some(&mut buf[..]),
         None,
     );
 
@@ -55,7 +55,7 @@ unsafe fn get_device_desc(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Option<Strin
 unsafe fn get_instance_id(set: HDEVINFO, data: &SP_DEVINFO_DATA) -> Option<String> {
     let mut buf = [0u16; 1024];
 
-    let ok = SetupDiGetDeviceInstanceIdW(set, data, Some(&mut buf), None);
+    let ok = SetupDiGetDeviceInstanceIdW(set, data, Some(&mut buf[..]), None);
 
     if ok.is_ok() {
         let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -73,9 +73,22 @@ fn is_wifi_direct_virtual(desc: &str) -> bool {
 pub fn find_and_log_adapters() -> Vec<AdapterInfo> {
     let adapters = find_all();
     if adapters.is_empty() {
-        log::warn!("未找到 Wi-Fi Direct 虚拟网卡");
+        log::warn!(
+            "{}",
+            crate::i18n::s(
+                "未找到 Wi-Fi Direct 虚拟网卡",
+                "No Wi-Fi Direct virtual adapter found"
+            )
+        );
     } else {
-        log::info!("找到 {} 个 Wi-Fi Direct 虚拟网卡:", adapters.len());
+        log::info!(
+            "{}",
+            crate::tr_fmt!(
+                "找到 {} 个 Wi-Fi Direct 虚拟网卡:",
+                "Found {} Wi-Fi Direct virtual adapter(s):",
+                adapters.len()
+            )
+        );
         for a in &adapters {
             log::info!("  * {} [{}]", a.description, a.instance_id);
         }
@@ -98,7 +111,10 @@ fn find_all() -> Vec<AdapterInfo> {
     let set = match set_result {
         Ok(s) => s,
         Err(_) => {
-            log::error!("SetupDiGetClassDevsW 失败");
+            log::error!(
+                "{}",
+                crate::i18n::s("SetupDiGetClassDevsW 失败", "SetupDiGetClassDevsW failed")
+            );
             return adapters;
         }
     };
@@ -148,7 +164,14 @@ unsafe fn remove_one(instance_id: &str) -> bool {
     );
 
     if cr != CR_SUCCESS {
-        log::warn!("  -> CM_Locate_DevNodeW 失败 (code={})", cr.0);
+        log::warn!(
+            "{}",
+            crate::tr_fmt!(
+                "  -> CM_Locate_DevNodeW 失败 (code={})",
+                "  -> CM_Locate_DevNodeW failed (code={})",
+                cr.0
+            )
+        );
         return false;
     }
 
@@ -161,18 +184,22 @@ unsafe fn remove_one(instance_id: &str) -> bool {
     let cr = CM_Query_And_Remove_SubTreeW(
         dev_inst,
         Some(&mut veto_type),
-        Some(&mut veto_buf),
+        Some(&mut veto_buf[..]),
         CM_REMOVE_UI_NOT_OK,
     );
 
     if cr == CR_SUCCESS {
-        log::info!("  -> 成功");
+        log::info!("{}", crate::i18n::s("  -> 成功", "  -> OK"));
         true
     } else {
         log::warn!(
-            "  -> CM_Query_And_Remove_SubTreeW 失败 (code={}, veto_type={})",
-            cr.0,
-            veto_type.0
+            "{}",
+            crate::tr_fmt!(
+                "  -> CM_Query_And_Remove_SubTreeW 失败 (code={}, veto_type={})",
+                "  -> CM_Query_And_Remove_SubTreeW failed (code={}, veto_type={})",
+                cr.0,
+                veto_type.0
+            )
         );
         false
     }
@@ -180,14 +207,31 @@ unsafe fn remove_one(instance_id: &str) -> bool {
 
 pub fn uninstall_adapters(adapters: &[AdapterInfo]) {
     if adapters.is_empty() {
-        log::info!("没有需要卸载的虚拟网卡");
+        log::info!(
+            "{}",
+            crate::i18n::s("没有需要卸载的虚拟网卡", "No virtual adapters to remove")
+        );
         return;
     }
 
-    log::info!("开始卸载 {} 个虚拟网卡...", adapters.len());
+    log::info!(
+        "{}",
+        crate::tr_fmt!(
+            "开始卸载 {} 个虚拟网卡...",
+            "Removing {} virtual adapter(s)...",
+            adapters.len()
+        )
+    );
 
     for a in adapters {
-        log::info!("正在卸载: {} ...", a.description);
+        log::info!(
+            "{}",
+            crate::tr_fmt!(
+                "正在卸载: {} ...",
+                "Removing: {} ...",
+                a.description
+            )
+        );
         unsafe {
             remove_one(&a.instance_id);
         }
@@ -195,7 +239,10 @@ pub fn uninstall_adapters(adapters: &[AdapterInfo]) {
 }
 
 pub fn rescan_hardware() {
-    log::info!("正在扫描硬件改动...");
+    log::info!(
+        "{}",
+        crate::i18n::s("正在扫描硬件改动...", "Scanning for hardware changes...")
+    );
 
     let output = Command::new("pnputil")
         .args(["/scan-devices"])
@@ -204,13 +251,22 @@ pub fn rescan_hardware() {
     match output {
         Ok(out) => {
             if out.status.success() {
-                log::info!("硬件扫描成功");
+                log::info!(
+                    "{}",
+                    crate::i18n::s("硬件扫描成功", "Hardware scan succeeded")
+                );
             } else {
-                log::warn!("pnputil 返回: {}", out.status);
+                log::warn!(
+                    "{}",
+                    crate::tr_fmt!("pnputil 返回: {}", "pnputil returned: {}", out.status)
+                );
             }
         }
         Err(e) => {
-            log::warn!("pnputil 执行失败: {}", e);
+            log::warn!(
+                "{}",
+                crate::tr_fmt!("pnputil 执行失败: {}", "pnputil failed: {}", e)
+            );
         }
     }
 }
